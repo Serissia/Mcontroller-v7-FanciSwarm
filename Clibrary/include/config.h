@@ -15,6 +15,7 @@
 /**** 数字舵机PWM频率为320HZ ****
  **** 模拟舵机PWM频率为50HZ  ****
  **** 电机PWM频率为400HZ    ****/
+#define MOTOR_MODE 1 //1:PWM 0:DSHOT
 #define PWM_MOTOR_FREQ 400
 #define PWM_DIGITAL_SERVO_FREQ 320
 #define PWM_ANALOG_SERVO_FREQ 50
@@ -167,6 +168,6 @@
 #endif
 
 #define VERSION_HARDWARE 721
-#define VERSION_FIRMWARE 2026091101
+#define VERSION_FIRMWARE 2026091601
 
 #endif /* INCLUDE_CONFIG_H_ */

@@ -2443,7 +2443,7 @@ static float a8_yaw_angle=0,a8_pitch_angle=0;
 static int8_t c12_yaw_rate=0,c12_pitch_rate=0;
 static float c12_yaw_angle=0,c12_pitch_angle=0;
 static float channel_10_last=0.0f;
-static float zoom=0;
+static bool zoom_stop=false;
 void distribute_mavlink_data(void){
 #if COMM_0==MAV_COMM
 	if (HeartBeatFlags&EVENTBIT_HEARTBEAT_COMM_0){
@@ -2515,13 +2515,18 @@ void distribute_mavlink_data(void){
 				Servo_Set_Value(1,1500);
 			}
 			if(get_channel_11()<0.4){//变焦
-				zoom=(get_channel_11()-0.4)/0.04;
-			}else if(get_channel_11()<=0.6){
-				zoom=0.0f;
+				set_a8mini_zoom(-1,MAVLINK_COMM_4);
+				zoom_stop=false;
+			}else if(get_channel_11()>0.6){
+				set_a8mini_zoom(1,MAVLINK_COMM_4);
+				zoom_stop=false;
 			}else{
-				zoom=(get_channel_11()-0.6)/0.04;
+				if(!zoom_stop){
+					set_a8mini_zoom(0,MAVLINK_COMM_4);
+					zoom_stop=true;
+				}
 			}
-			set_a8mini_zoom(zoom,MAVLINK_COMM_4);
+//			usb_printf("zoom:%f\n",zoom);
 		}
 	}
 #elif USE_C12

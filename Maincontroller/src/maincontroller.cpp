@@ -3668,7 +3668,7 @@ void gnss_update(void){
 		gnss_gyro_offset.x=gyro_filt.x*log_cos_yaw()-gyro_filt.y*log_sin_yaw();
 		gnss_gyro_offset.y=gyro_filt.x*log_sin_yaw()+gyro_filt.y*log_cos_yaw();
 		gnss_gyro_offset.z=gyro_filt.z;
-		if(safe_sqrt(ned_vel.x*ned_vel.x+ned_vel.y*ned_vel.y)<10.0f&&gps_position->alt_noise<10.0f){
+		if(safe_sqrt(ned_vel.x*ned_vel.x+ned_vel.y*ned_vel.y)<10.0f&&gps_position->alt_noise<10.0f&&abs(yaw_gnss_offset)<0.174f){
 			gnss_stabilize++;
 		}else{
 			gnss_stabilize=0;
@@ -4978,6 +4978,8 @@ void Logger_Cat_Callback(void){
 	osDelay(2);
 	sd_log_write("%8s %8s %8s %8s %8s %8s %8s %8s ",//LOG_MOTOR_CONTROL
 			"roll_t", "pitch_t", "yaw_t", "p_out", "r_out", "y_out", "t_out", "t_hover");
+	osDelay(2);
+	sd_log_write("%10ld ", VERSION_FIRMWARE);//LOG_VERSION
 	osDelay(2);
 	//add other loggers
 }

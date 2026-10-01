@@ -327,6 +327,9 @@ void InitTask(void *argument)
   MAG2_Init();
   tf2mini_init();
   motors_init();
+#if MOTOR_MODE==0
+  dshot_set_rate(DSHOT_RATE_300);
+#endif
   attitude_init();
   pos_init();
   if(!uwb_init()){
@@ -338,7 +341,7 @@ void InitTask(void *argument)
   Buzzer_set_ring_type(BUZZER_INITIALED);
   usb_printf("System initialized succeed!\r\n");
   initialed_task=true;//当初始化未完成时，只运行buzzer task
-  set_motors_value();
+  set_motors_value(MOTOR_MODE);
   set_servos_value();
   SCB_CleanInvalidateDCache();
   osThreadTerminate(initTaskHandle);//终结线程，并回收内存
@@ -369,7 +372,7 @@ void Loop400hzTask(void *argument)
 	  ekf_odom_xy();
 	  ekf_gnss_xy();
 	  mode_update();
-	  set_motors_value();
+	  set_motors_value(MOTOR_MODE);
 	  set_servos_value();
   }
   /* USER CODE END Loop400hzTask */

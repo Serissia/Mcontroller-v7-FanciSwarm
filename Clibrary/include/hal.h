@@ -137,7 +137,7 @@ typedef struct
 }LC302_Data;
 
 typedef struct {
-	uint16_t motor[8];  // ESC:1000~2000; BRUSH:0~2500
+	uint16_t motor[8];  // ESC:1000~2000; BRUSH:0~2500; DSHOT:48~2047
 	uint16_t servo[4];  // SERVO:500~2500
 } PWM_Channel;
 
@@ -177,6 +177,13 @@ typedef enum MOTOR_TYPE{
 	BRUSH,
 	SERVO,
 }MOTOR_TYPE;
+
+typedef enum DSHOT_RATE{
+    DSHOT_RATE_150=150000,
+    DSHOT_RATE_300=300000,
+    DSHOT_RATE_600=600000,
+    DSHOT_RATE_1200=1200000
+}DSHOT_RATE;
 
 extern MPU6000_Data mpu6000_data;
 extern MPU9250_Data mpu9250_data;
@@ -618,7 +625,7 @@ void reset_servo_freq(uint16_t freq);
 /**
   * @brief  配置电机控制引脚输出的pwm脉宽.
   * @param  i: 电机号（1~8）
-  * @param  value: pwm脉宽(无刷电机1000~2000;有刷电机0~2500)
+  * @param  value: pwm脉宽(无刷电机1000~2000;有刷电机0~2500) dshot: value:0停止 48~2047有效
   * @retval None
   */
 void Motor_Set_Value(uint8_t i, uint16_t value);
@@ -634,12 +641,16 @@ void Servo_Set_Value(uint8_t i, uint16_t value);
 /**
   * @brief  把配置好的所有电机脉宽值传递给底层寄存器,系统函数用户无需调用
   */
-void set_motors_value(void);
+void set_motors_value(bool pwm);//pwm:1; dshot:0
 
 /**
   * @brief  把配置好的所有舵机脉宽值传递给底层寄存器,系统函数用户无需调用
   */
 void set_servos_value(void);
+
+//dshot
+void dshot_set_rate(uint32_t target_rate);//DSHOT_RATE_150; DSHOT_RATE_300; DSHOT_RATE_600; DSHOT_RATE_1200;
+void dshot_send(void);
 
 void FMU_PWM_Set_Output_Enable(void);//调用这个函数之后电机、舵机PWM输出才会生效
 void FMU_PWM_Set_Output_Disable(void);//调用这个函数之后电机、舵机PWM输出会终止

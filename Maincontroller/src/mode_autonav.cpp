@@ -533,7 +533,7 @@ void mode_autonav(void){
 
 		if(robot_state_desired==STATE_LANDED){//自动降落
 			target_climb_rate=-MAX(30,abs(param->pilot_speed_dn.value));//设置降落速度cm/s
-			if(rangefinder_state.alt_healthy&&!USE_ODOM_Z&&rangefinder_state.alt_cm<200.0f){
+			if(rangefinder_state.alt_healthy&&!USE_ODOM_Z&&rangefinder_state.alt_cm<400.0f){
 				target_climb_rate=-MAX(20,abs(param->auto_land_speed.value));//限制降落速度cm/s
 			}
 		}

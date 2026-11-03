@@ -479,13 +479,13 @@ void HeartbeatTask(void *argument)
   for(;;)
   {
 	  FMU_LED1_Control(true);
-#if COMM_0!=CONFIG_COMM
-	  send_mavlink_heartbeat_data(MAV_COMP_ID_AUTOPILOT1);
-#endif
 	  osDelay(100);
 	  FMU_LED1_Control(false);
 	  sdled_update();
 	  rid_packet_send_all();
+#if COMM_0!=CONFIG_COMM
+	  send_mavlink_heartbeat_data(MAV_COMP_ID_AUTOPILOT1);
+#endif
 	  vTaskDelayUntil(&PreviousWakeTime, TimeIncrement);
   }
   /* USER CODE END HeartbeatTask */

@@ -625,7 +625,7 @@ void opticalflow_update(void){
 	if(rangefinder_state.alt_healthy){
 		flow_alt=rangefinder_state.alt_cm;
 	}else{
-		flow_alt=get_pos_z()-takeoff_alt;//cm
+		flow_alt=MAX(50.0, get_pos_z()-takeoff_alt);//cm
 	}
 	_flow_filter.set_cutoff_frequency(50,flow_cutoff_freq);
 	flow_alt=constrain_float(flow_alt, 3.0f, 200.0f);
@@ -3411,6 +3411,7 @@ void update_mag_data(void){
 		}else{
 			mag_orin=dcm_matrix*mag_filt;
 			mag_corrected=true;
+			clear_mag_correct_delta=0;
 		}
 		mag_filt = _mag_filter.apply(mag_correct);
 	}
@@ -3446,9 +3447,11 @@ static float roll_sum=0, pitch_sum=0;
 static uint8_t horizon_correct_flag=0;
 static float ax_body=0.0f, ay_body=0.0f;
 static Vector3f gravity_ef;
+static uint32_t ahrs_init_tick=0;
 void ahrs_update(void){
 	if((!gyro_calibrate())||(!accel_calibrate())||(!initial_accel_gyro)){
 		ahrs_healthy=false;
+		ahrs_init_tick=HAL_GetTick();
 		return;
 	}
 
@@ -3608,7 +3611,7 @@ void gnss_update(void){
 		gnss_update_dt=(get_gnss_update_ms()-gnss_last_update_time)*0.001;
 		gnss_last_update_time=get_gnss_update_ms();
 	}
-	if(get_gnss_state()){
+	if(get_gnss_state()&&ahrs_healthy&&(HAL_GetTick()-ahrs_init_tick>5000)){
 		if(!initial_gnss&&USE_MAG){
 			gnss_origin_pos.lat=gps_position->lat;//纬度:deg*1e7
 			gnss_origin_pos.lng=gps_position->lon;//经度:deg*1e7
@@ -3939,11 +3942,10 @@ void ekf_gnss_xy(void){
 	if(!ahrs->is_initialed()||(!ahrs_healthy)){
 		return;
 	}
-	if(get_odom_time>0&&HAL_GetTick()-get_odom_time>500){
-		odom_safe=false;
-		robot_state_desired=STATE_LANDED;
-	}
 	if(USE_ODOMETRY&&enable_odom&&!USE_MAG){
+		if(get_odom_time>0&&HAL_GetTick()-get_odom_time>500){
+			odom_safe=false;
+		}
 		if(odom_safe&&odom_2d<=50.0f&&odom_2d>0.0f){
 			ned_current_pos.x=odom_pos_x;
 			ned_current_pos.y=odom_pos_y;
@@ -3952,11 +3954,13 @@ void ekf_gnss_xy(void){
 			get_gnss_location=true;
 		}else if(odom_2d>50.0f&&get_soft_armed()){
 			odom_safe=false;
-			robot_state_desired=STATE_LANDED;
 			if(get_optical_location){
 				get_gnss_location=true;
 				get_optical_location=false;
 			}
+		}
+		if(!odom_safe){
+			robot_state_desired=STATE_LANDED;
 		}
 	}
 	if(get_gnss_location){
@@ -4613,6 +4617,7 @@ static uint32_t land_detector_count = 0;
 static uint32_t lock_detector_tick = 0;
 static uint8_t lock_detector_count = 0;
 static bool use_rf_alt_land=false;
+static uint16_t rangefinder_error_count = 0;
 // update_land_detector - checks if we have landed and updates the ap.land_complete flag
 // called at 100hz
 static void update_land_detector(void)
@@ -4624,6 +4629,20 @@ static void update_land_detector(void)
 	}
 	if(!odom_safe){
 		time_last_attitude=0;
+	}
+	if(robot_state==STATE_TAKEOFF||robot_state==STATE_FLYING){
+		if(rf_alt_raw<param->landing_lock_alt.value&&rangefinder_error_count<300){
+			rangefinder_error_count++;
+			if(rangefinder_error_count>150&&get_gnss_state()){
+				use_rangefinder=false;
+				rangefinder_state.enabled=false;
+				rangefinder_state.alt_healthy=false;
+				rf_alt_raw_healthy=false;
+				robot_state_desired=STATE_LANDED;
+			}
+		}
+	}else{
+		rangefinder_error_count=0;
 	}
 	//******************落地前********************
 	if(rf_alt_raw_healthy&&pos_control->get_desired_velocity().z<0){
@@ -5217,7 +5236,7 @@ bool motors_test_update(void){
  *****************************************************************/
 void debug(void){
 //	usb_printf("rc:%d,gcs:%d\n",rc_channels_healthy(),get_gcs_connected());
-//	usb_printf("l:%f\n",get_dis_wall());
+//	usb_printf("l:%f\n",uwb->get_range_distance(1,2));
 //	usb_printf("nedx:%f|nedy:%f|x:%f|y:%f|vx:%f|vy:%f\n", get_ned_pos_x(), get_ned_pos_y(), get_pos_x(), get_pos_y(),get_vel_x(), get_vel_y());
 //	usb_printf("gps_position lat:%lf ,lon:%lf ,alt:%lf \r\n" , (double)gps_position->lat/10000000.0,(double)gps_position->lon/10000000.0,(double)gps_position->alt/1000000.0);
 //	usb_printf("l:%d|%d|%d\n",*(__IO uint8_t*)((uint32_t)0x081D0000),*(__IO uint8_t*)((uint32_t)0x081D0001),*(__IO uint8_t*)((uint32_t)0x081D0002));

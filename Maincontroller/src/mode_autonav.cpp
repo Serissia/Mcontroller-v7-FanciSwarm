@@ -197,12 +197,12 @@ void mode_autonav(void){
 		break;
 
 	case AltHold_Takeoff:
-		robot_state=STATE_TAKEOFF;
 		// set motors to full range
 		motors->set_desired_spool_state(Motors::DESIRED_THROTTLE_UNLIMITED);
 		if(HAL_GetTick()-lock_time<2000){
 			break;
 		}
+		robot_state=STATE_TAKEOFF;
 		motors->set_throttle_hover(0.35);//设置悬停油门, 需要根据不同的机型自行调整
 		takeoff_alt=constrain_float(param->pilot_takeoff_alt.value,30.0f,200.0f);//最小30cm,最大200cm
 		// initiate take-off

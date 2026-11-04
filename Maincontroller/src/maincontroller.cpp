@@ -4640,6 +4640,8 @@ static void update_land_detector(void)
 				rf_alt_raw_healthy=false;
 				robot_state_desired=STATE_LANDED;
 			}
+		}else{
+			rangefinder_error_count=500;
 		}
 	}else{
 		rangefinder_error_count=0;

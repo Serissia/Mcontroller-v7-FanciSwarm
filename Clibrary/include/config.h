@@ -75,7 +75,7 @@
 #define COMM_0 MAV_COMM
 #define COMM_1 MAV_COMM
 #define COMM_2 LC302_COMM
-#define COMM_3 GPS_COMM
+#define COMM_3 DEV_COMM
 #define COMM_4 MAV_COMM
 #define COMM_UWB DEV_COMM
 

@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.22)
 project(Mcontroller-v7-firmware LANGUAGES C CXX ASM)
 
 # Source roots from the CubeIDE Debug configuration.
-foreach(dir IN ITEMS Clibrary Core Cpplibrary Drivers FATFS Maincontroller Middlewares USB_DEVICE)
+foreach(dir IN ITEMS Clibrary Core Cpplibrary Drivers FATFS Maincontroller Middlewares Modules USB_DEVICE)
     file(GLOB_RECURSE sources CONFIGURE_DEPENDS
         "${dir}/*.c" "${dir}/*.cpp" "${dir}/*.s" "${dir}/*.S")
     list(APPEND firmware_sources ${sources})
@@ -11,7 +11,7 @@ add_executable(${PROJECT_NAME} ${firmware_sources})
 set_target_properties(${PROJECT_NAME} PROPERTIES SUFFIX ".elf" C_STANDARD 11 CXX_STANDARD 14)
 
 target_include_directories(${PROJECT_NAME} PRIVATE
-    Core/Inc Clibrary/include Cpplibrary/include Maincontroller/inc
+    Core/Inc Clibrary/include Cpplibrary/include Maincontroller/inc Modules/Inc
     Drivers/STM32H7xx_HAL_Driver/Inc Drivers/STM32H7xx_HAL_Driver/Inc/Legacy
     Drivers/CMSIS/Include Drivers/CMSIS/Device/ST/STM32H7xx/Include
     USB_DEVICE/App USB_DEVICE/Target FATFS/App FATFS/Target

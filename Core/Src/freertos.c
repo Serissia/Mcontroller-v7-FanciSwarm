@@ -27,6 +27,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "hal.h"
+#include "transmit.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -428,6 +429,9 @@ void Loop100hzTask(void *argument)
 	  lock_motors_check();
 	  arm_motors_check();
 	  throttle_loop();
+#if COMM_3 == DEV_COMM
+	  deck_transmit_flight_state();
+#endif
   }
   /* USER CODE END Loop100hzTask */
 }

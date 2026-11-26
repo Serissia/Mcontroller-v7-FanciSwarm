@@ -5,6 +5,7 @@
  *      Author: JackyPan
  */
 #include "maincontroller.h"
+#include "transmit.h"
 
 /*************配置rangefinder ekf定高*************
  * 1.在freertos中启动ekf_rf_alt();
@@ -4022,6 +4023,23 @@ float get_vel_y(void){//cm/s
 
 float get_vel_z(void){//cm/s
 	return ekf_baro->vel_z;
+}
+
+bool deck_read_flight_state(DeckFlightState *state)
+{
+    if (!ahrs_healthy || !initial_baro || fabsf(cos_pitch) < 0.001f) {
+        return false;
+    }
+    // North/west/up world axes. The Deck rotates horizontal velocity into body FLU.
+    state->z = get_pos_z();
+    state->vx = get_vel_x();
+    state->vy = -get_vel_y();
+    state->vz = get_vel_z();
+    state->yaw = -yaw_rad;
+    state->yaw_rate = -(gyro_filt.y * sin_roll + gyro_filt.z * cos_roll) / cos_pitch;
+    state->pitch = pitch_rad; // The original Bee packet reports nose-up pitch as positive.
+    state->roll = roll_rad;
+    return true;
 }
 
 static uint8_t low_batt_flag=0;

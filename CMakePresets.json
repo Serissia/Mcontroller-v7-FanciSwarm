@@ -1,0 +1,22 @@
+{
+    "version": 3,
+    "configurePresets": [
+        {
+            "name": "Debug",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "toolchainFile": "${sourceDir}/cmake/arm-none-eabi.cmake",
+            "environment": {
+                "CUBE_TOOLS": "$penv{LOCALAPPDATA}/stm32cube/bundles",
+                "PATH": "$env{CUBE_TOOLS}/gnu-tools-for-stm32/13.3.1+st.9/bin;$env{CUBE_TOOLS}/ninja/1.13.1+st.1/bin;$penv{PATH}"
+            },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON"
+            }
+        }
+    ],
+    "buildPresets": [
+        { "name": "Debug", "configurePreset": "Debug" }
+    ]
+}

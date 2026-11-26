@@ -1,0 +1,4 @@
+{
+    "cmake.cmakePath": "${env:LOCALAPPDATA}/stm32cube/bundles/cmake/4.0.1+st.3/bin/cmake.exe",
+    "cmake.useCMakePresets": "always"
+}

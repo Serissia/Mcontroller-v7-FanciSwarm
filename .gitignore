@@ -2,3 +2,4 @@
 *.a
 Debug/*
 /build/
+/*.code-workspace

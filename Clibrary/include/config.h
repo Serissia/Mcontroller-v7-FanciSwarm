@@ -72,17 +72,22 @@
  * (5)LC302_COMM	LC302光流模块
  * (6)TF2MINI_COMM	TF2mini激光测距仪
  * **************************************/
+#define DECK_USB_SPEED_LOG 1 // Set to 0 to restore MAVLink on USB.
+#if DECK_USB_SPEED_LOG
+#define COMM_0 DEV_COMM
+#else
 #define COMM_0 MAV_COMM
+#endif
 #define COMM_1 MAV_COMM
 #define COMM_2 LC302_COMM
-#define COMM_3 DEV_COMM
+#define COMM_3 DEV_COMM // H7 flight-state frames on TX3.
 #define COMM_4 MAV_COMM
 #define COMM_UWB DEV_COMM
 
 //串口波特率
 #define COMM_1_BANDRATE 115200 //注意！最新版本固件的串口波特率需要在app上配置，此处配置无效！
 #define COMM_2_BANDRATE 19200
-#define COMM_3_BANDRATE 115200
+#define COMM_3_BANDRATE 115200 // Fixed for the H7 receiver in DEV_COMM mode.
 #define COMM_4_BANDRATE 115200
 
 //配置LED

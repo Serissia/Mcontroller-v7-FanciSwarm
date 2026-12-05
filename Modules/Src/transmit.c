@@ -55,5 +55,16 @@ void deck_transmit_flight_state(void)
     frame.crc_lo = (uint8_t)crc;
     if (s3_send_buf((uint8_t *)&frame, sizeof(frame)) == HAL_OK) {
         ++seq;
+#if DECK_USB_SPEED_LOG
+        static uint32_t last_log_ms;
+        const uint32_t now_ms = HAL_GetTick();
+        if (now_ms - last_log_ms >= 200u) {
+            last_log_ms = now_ms;
+            usb_printf("H7_TX seq=%u vx_est_m_s=%.3f vy_est_m_s=%.3f "
+                       "vx_cm_s=%d vy_cm_s=%d vz_cm_s=%d\r\n",
+                       (unsigned int)frame.seq, state.vx * 0.01, state.vy * 0.01,
+                       (int)frame.vx, (int)frame.vy, (int)frame.vz);
+        }
+#endif
     }
 }

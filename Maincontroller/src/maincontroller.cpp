@@ -421,6 +421,9 @@ void update_dataflash(void){
 void set_comm_bandrate(void){
 	set_s1_baudrate(param->comm1_bandrate.value);
 	set_s2_baudrate(param->comm2_bandrate.value);
+#if COMM_3 == DEV_COMM
+	param->comm3_bandrate.value=COMM_3_BANDRATE;
+#endif
 	set_s3_baudrate(param->comm3_bandrate.value);
 	set_s4_baudrate(param->comm4_bandrate.value);
 }
@@ -621,6 +624,7 @@ static float flow_cutoff_freq=5.0f;
 static LowPassFilterVector2f _flow_filter;
 static uint8_t lose_flow=0;
 static bool get_optical_location=false;
+static uint32_t last_valid_flow_ms=0;
 void opticalflow_update(void){
 #if USE_FLOW
 	if(rangefinder_state.alt_healthy){
@@ -630,7 +634,7 @@ void opticalflow_update(void){
 	}
 	_flow_filter.set_cutoff_frequency(50,flow_cutoff_freq);
 	flow_alt=constrain_float(flow_alt, 3.0f, 200.0f);
-	if(lc302_data.quality==245){
+	if(lc302_data.quality==245 && lc302_data.integration_timespan!=0){
 		flow_good_tick++;
 		if(flow_good_tick>5){
 			flow_good_tick=5;
@@ -734,7 +738,6 @@ void opticalflow_update(void){
 		if((robot_state==STATE_TAKEOFF||robot_state==STATE_FLYING)&&!odom_safe){
 			param->alt_return.value=MIN(param->alt_return.value, 150.0f);
 		}
-		get_optical_location=true;
 		ned_current_vel.x=opticalflow_state.vel.x;
 		ned_current_vel.y=opticalflow_state.vel.y;
 		ned_current_pos.x+=opticalflow_state.vel.x*opticalflow_state.flow_dt;
@@ -745,6 +748,8 @@ void opticalflow_update(void){
 		if(flow_i_buff==50){
 			flow_i_buff=0;
 		}
+		last_valid_flow_ms=HAL_GetTick();
+		get_optical_location=true;
 	}
 #endif
 }
@@ -1765,11 +1770,13 @@ void parse_mavlink_data(mavlink_channel_t chan, uint8_t data, mavlink_message_t*
 							mavlink_send_buffer(chan, &msg_command_long);
 							break;
 						case 49:
+#if COMM_3 != DEV_COMM
 							if(gcs_channel!=MAVLINK_COMM_3){
 								param->comm3_bandrate.value=(uint32_t)cmd.param2;
 								set_s3_baudrate(param->comm3_bandrate.value);
 								dataflash->set_param_uint32(param->comm3_bandrate.num, param->comm3_bandrate.value);
 							}
+#endif
 							command_long.command=MAV_CMD_DO_SET_PARAMETER;
 							command_long.param1=49.0f;
 							command_long.param2=(float)param->comm3_bandrate.value;//波特率
@@ -3720,6 +3727,9 @@ void uwb_position_update(void){
 		uwb_pos.y=constrain_float(uwb_pos.y, ned_current_pos.y-50.0f, ned_current_pos.y+50.0f);
 	}
 	uwb_pos = _uwb_pos_filter.apply(uwb_pos, (float)(currunt_uwb_ms-last_uwb_ms)*0.001f);
+	// Keep UWB corrections in the persistent position, once per new UWB sample.
+	ned_current_pos.x+=(uwb_pos.x-ned_current_pos.x)*uwb_pos_gain;
+	ned_current_pos.y+=(uwb_pos.y-ned_current_pos.y)*uwb_pos_gain;
 	last_uwb_ms = currunt_uwb_ms;
 	use_uwb=true;
 #endif
@@ -3921,10 +3931,6 @@ void ekf_odom_xy(void){
 			odom_pos_x+=odom_vel_x_raw*_dt;
 			odom_pos_y+=odom_vel_y_raw*_dt;
 		}
-		if(get_uwb_pos){
-			odom_pos_x+=(uwb_pos.x-odom_pos_x)*uwb_pos_gain;
-			odom_pos_y+=(uwb_pos.y-odom_pos_y)*uwb_pos_gain;
-		}
 		odom_vel_x_acc=odom_vel_x_acc*(1-odom_optical_gain)+odom_vel_x_raw*odom_optical_gain;
 		odom_vel_y_acc=odom_vel_y_acc*(1-odom_optical_gain)+odom_vel_y_raw*odom_optical_gain;
 		odom_vel_x=odom_vel_x_acc_filter.apply(odom_vel_x_acc, _dt);
@@ -3964,11 +3970,19 @@ void ekf_gnss_xy(void){
 			robot_state_desired=STATE_LANDED;
 		}
 	}
+	const uint32_t flow_ms=last_valid_flow_ms;
+	const uint32_t uwb_ms=last_uwb_ms;
+	const uint32_t odom_ms=update_odom_time;
+	const uint32_t now=HAL_GetTick();
 	if(get_gnss_location){
 		update_pos=true;
-		update_gnss_time=HAL_GetTick();
+		update_gnss_time=now;
 	}else{
-		if(HAL_GetTick()-update_gnss_time>1000&&robot_state==STATE_STOP){//未起飞且定位源失效
+		// Check before update() consumes the flag; prediction alone is not a new observation.
+		const bool flow_recent=flow_ms!=0&&uint32_t(now-flow_ms)<=1000U;
+		const bool uwb_recent=get_uwb_pos&&uint32_t(now-uwb_ms)<=1000U&&uint32_t(now-odom_ms)<=1000U;
+		const bool odom_recent=get_odom_location&&(flow_recent||uwb_recent);
+		if(uint32_t(now-update_gnss_time)>1000U&&!odom_recent&&robot_state==STATE_STOP){
 			ekf_wind->reset();
 			ekf_gnss->reset();
 		}

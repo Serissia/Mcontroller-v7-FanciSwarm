@@ -3,3 +3,5 @@
 Debug/*
 /build/
 /*.code-workspace
+/data/
+/report/

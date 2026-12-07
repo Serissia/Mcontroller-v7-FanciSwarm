@@ -6,6 +6,9 @@
  */
 #include "maincontroller.h"
 #include "transmit.h"
+#include "gyro_online_bias.h"
+#include "FreeRTOS.h"
+#include "task.h"
 
 /*************配置rangefinder ekf定高*************
  * 1.在freertos中启动ekf_rf_alt();
@@ -100,6 +103,21 @@ static Vector3f accel_correct, gyro_correct, mag_correct;		//修正后的加速�
 static Vector3f accel_filt, gyro_filt, mag_filt;				//滤波优化后的加速度、角速度、磁罗盘测量值
 static Vector3f accel_ef, gyro_ef, accel_ef_filt;				//地球坐标系下的三轴加速度、角速度
 static Vector3f gyro_offset;
+static Vector3f gyro_boot_offset;
+static uint32_t gyro_cal_gen=0;
+static GyroOnlineBiasTracker gyro_online_bias_tracker;
+static uint32_t gyro_online_bias_cal_gen=0;
+static uint32_t imu_sample_seq=0;
+static Vector3f imu_gyro_raw_snap;
+static Vector3f imu_accel_filt_snap;
+static uint32_t mag_last_update_ms=0;
+static uint32_t ahrs_last_update_ms=0;
+static uint32_t baro_last_update_ms=0;
+static float baro_real_alt_cm=0.0f;
+static bool in_ekf_z_reset=false;
+static uint32_t gyro_bias_diag_last_ms=0;
+static DeckGyroBiasDiag gyro_bias_diag_snap={};
+static bool gyro_bias_diag_valid=false;
 static Vector3f odom_3d,odom_offset,uwb_pos,vel_ned_acc;
 static Location gnss_origin_pos, gnss_current_pos;
 static Vector3f ned_current_pos, ned_current_vel;
@@ -3011,7 +3029,9 @@ void ekf_z_reset(void){
 	if(!rangefinder_state.alt_healthy){
 		ekf_baro->fusion_reset();
 		_baro_alt_filter.reset(0.0f);
+		in_ekf_z_reset=true;
 		update_baro_alt();
+		in_ekf_z_reset=false;
 	}
 	ekf_baro_alt();
 	pos_control->set_alt_target_to_current_alt();
@@ -3157,6 +3177,45 @@ bool uwb_init(void){
 	return true;
 }
 
+static inline uint16_t clamp_u16_ms(uint32_t ms){
+	return (ms > UINT16_MAX) ? UINT16_MAX : static_cast<uint16_t>(ms);
+}
+
+static void publish_gyro_bias_diag_locked(float online_z, float res_z, float baro_z,
+                                          uint32_t mag_age, uint32_t baro_age,
+                                          bool rf_fresh, bool preflight_stopped, bool mag_ready){
+	const GyroOnlineBiasStats &st = gyro_online_bias_tracker.stats();
+	gyro_bias_diag_snap.magic_ver = 0xB1A5u;
+	gyro_bias_diag_snap.commit_count = st.commit_count;
+	gyro_bias_diag_snap.online_z_rad_s = online_z;
+	gyro_bias_diag_snap.res_z_rad_s = res_z;
+	gyro_bias_diag_snap.baro_z_cm = baro_z;
+	gyro_bias_diag_snap.temp_raw = icm20608_data.temp;
+	gyro_bias_diag_snap.max_still_ms = st.max_still_ms;
+	gyro_bias_diag_snap.mag_age_ms = clamp_u16_ms(mag_age);
+	gyro_bias_diag_snap.baro_age_ms = clamp_u16_ms(baro_age);
+	gyro_bias_diag_snap.rej_stale = st.rej_stale;
+	gyro_bias_diag_snap.rej_height_vel = st.rej_height_vel;
+	gyro_bias_diag_snap.rej_acc_gyro = st.rej_acc_gyro;
+	gyro_bias_diag_snap.rej_mag = st.rej_mag;
+	gyro_bias_diag_snap.state = static_cast<uint8_t>(gyro_online_bias_tracker.state());
+	gyro_bias_diag_snap.reason = static_cast<uint8_t>(gyro_online_bias_tracker.reason());
+	gyro_bias_diag_snap.flags =
+		(gyro_online_bias_tracker.saturated() ? 0x01u : 0u) |
+		(rf_fresh ? 0x02u : 0u) |
+		(preflight_stopped ? 0x04u : 0u) |
+		(mag_ready ? 0x08u : 0u);
+	gyro_bias_diag_valid = true;
+}
+
+static void record_invalid_imu_sample_for_bias(void){
+	gyro_online_bias_tracker.onInvalidSample();
+	taskENTER_CRITICAL();
+	publish_gyro_bias_diag_locked(gyro_online_bias_tracker.biasZ(), gyro_correct.z, baro_real_alt_cm,
+	                              UINT32_MAX, UINT32_MAX, false, false, false);
+	taskEXIT_CRITICAL();
+}
+
 void update_accel_gyro_data(void){
 
 	accel.x = icm20608_data.accf.x;//m/s/s
@@ -3164,6 +3223,7 @@ void update_accel_gyro_data(void){
 	accel.z = icm20608_data.accf.z;//m/s/s
 
 	if(isnan(accel.x) || isinf(accel.x) || isnan(accel.y) || isinf(accel.y) || isnan(accel.z) || isinf(accel.z)){
+		record_invalid_imu_sample_for_bias();
 		return;
 	}
 
@@ -3175,6 +3235,7 @@ void update_accel_gyro_data(void){
 	gyro.z = icm20608_data.gyrof.z;//rad/s
 
 	if(isnan(gyro.x) || isinf(gyro.x) || isnan(gyro.y) || isinf(gyro.y) || isnan(gyro.z) || isinf(gyro.z)){
+		record_invalid_imu_sample_for_bias();
 		return;
 	}
 
@@ -3186,13 +3247,38 @@ void update_accel_gyro_data(void){
 							param->accel_offdiagonals.value.y,  param->accel_offdiagonals.value.z,  param->accel_diagonals.value.z};
 	accel_correct=accel_softiron*(accel-param->accel_offsets.value);
 
-	gyro_correct=gyro-gyro_offset;
+	bool cal_ready=false;
+	uint32_t cal_gen=0;
+	Vector3f boot_off;
+	Vector3f current_off;
+	taskENTER_CRITICAL();
+	cal_ready=gyro_cal_succeed;
+	cal_gen=gyro_cal_gen;
+	boot_off=gyro_boot_offset;
+	current_off=gyro_offset;
+	taskEXIT_CRITICAL();
+
+	if(cal_ready){
+		if(gyro_online_bias_cal_gen!=cal_gen){
+			gyro_online_bias_tracker.resetAll();
+			gyro_online_bias_cal_gen=cal_gen;
+		}
+		current_off=boot_off;
+		current_off.z+=gyro_online_bias_tracker.biasZ();
+	}
+
+	gyro_correct=gyro-current_off;
 
 	if(!initial_accel_gyro){
 		if(accel_correct.z<-8&&accel_correct.length()<11&&accel_correct.length()>9){
 			initial_accel_gyro=true;
 			accel_filt=Vector3f(0,0,-GRAVITY_MSS);
+			taskENTER_CRITICAL();
 			gyro_filt=Vector3f(0,0,0);
+			imu_gyro_raw_snap=gyro;
+			imu_accel_filt_snap=accel_filt;
+			imu_sample_seq++;
+			taskEXIT_CRITICAL();
 			_accel_filter.set_cutoff_frequency(400, accel_filt_hz);
 			_gyro_filter.set_cutoff_frequency(400, gyro_filt_hz);
 			_flow_gyro_filter.set_cutoff_frequency(400, flow_gyro_filt_hz);
@@ -3201,9 +3287,108 @@ void update_accel_gyro_data(void){
 		}
 	}else{
 		if(accel_correct.length()<50){//过滤奇异值
-			accel_filt=_accel_filter.apply(accel_correct);
-			gyro_filt=_gyro_filter.apply(gyro_correct);
-			flow_gyro_offset=_flow_gyro_filter.apply(gyro_filt);
+			const Vector3f next_accel_filt=_accel_filter.apply(accel_correct);
+			accel_filt=next_accel_filt;
+			if(cal_ready){
+				Vector3f mag_snap;
+				bool mag_ready=false;
+				bool rf_healthy_snap=false;
+				bool preflight_stopped=false;
+				bool nav_ready=false;
+				float baro_z_snap=0.0f;
+				float rf_alt_snap=0.0f;
+				float vx_snap=0.0f, vy_snap=0.0f, vz_snap=0.0f;
+				uint32_t mag_ts=0, ahrs_ts=0, baro_ts=0, rf_ts=0, now_ms=0;
+				taskENTER_CRITICAL();
+#if USE_MAG
+				mag_snap=mag_filt;
+				mag_ready=initial_mag && !mag_correcting;
+				mag_ts=mag_last_update_ms;
+#endif
+				ahrs_ts=ahrs_last_update_ms;
+				baro_ts=baro_last_update_ms;
+				baro_z_snap=baro_real_alt_cm;
+				rf_healthy_snap=rangefinder_state.alt_healthy;
+				rf_alt_snap=rangefinder_state.alt_cm;
+				rf_ts=rangefinder_state.last_healthy_ms;
+				nav_ready=ahrs_healthy && initial_baro;
+				preflight_stopped =
+					!get_soft_armed() &&
+					!motors->get_interlock() &&
+					!motors->get_armed() &&
+					(robot_state==STATE_STOP || robot_state==STATE_LANDED ||
+					 (robot_state==STATE_NONE && ahrs_healthy && initial_baro));
+				vx_snap=get_vel_x();
+				vy_snap=get_vel_y();
+				vz_snap=get_vel_z();
+				now_ms=HAL_GetTick();
+				taskEXIT_CRITICAL();
+
+				const bool rf_fresh = rf_healthy_snap &&
+					(GyroOnlineBiasTracker::safeAgeMs(now_ms, rf_ts) <= 300U);
+				const uint32_t ahrs_age = nav_ready ? GyroOnlineBiasTracker::safeAgeMs(now_ms, ahrs_ts) : UINT32_MAX;
+				const uint32_t baro_age = initial_baro ? GyroOnlineBiasTracker::safeAgeMs(now_ms, baro_ts) : UINT32_MAX;
+				const uint32_t mag_age = mag_ready ? GyroOnlineBiasTracker::safeAgeMs(now_ms, mag_ts) : UINT32_MAX;
+
+				GyroOnlineBiasInput bias_in{};
+				bias_in.now_ms = now_ms;
+				bias_in.preflight_stopped = preflight_stopped;
+				bias_in.has_nav_state = nav_ready;
+				bias_in.has_mag = mag_ready;
+				bias_in.has_rangefinder = rf_fresh;
+				bias_in.ahrs_age_ms = ahrs_age;
+				bias_in.baro_age_ms = baro_age;
+				bias_in.mag_age_ms = mag_age;
+				bias_in.pos_z_cm = baro_z_snap;
+				bias_in.rangefinder_alt_cm = rf_fresh ? rf_alt_snap : 0.0f;
+				bias_in.vel_x_cm_s = vx_snap;
+				bias_in.vel_y_cm_s = vy_snap;
+				bias_in.vel_z_cm_s = vz_snap;
+				bias_in.accel_corr_x = accel_correct.x;
+				bias_in.accel_corr_y = accel_correct.y;
+				bias_in.accel_corr_z = accel_correct.z;
+				bias_in.accel_filt_x = next_accel_filt.x;
+				bias_in.accel_filt_y = next_accel_filt.y;
+				bias_in.accel_filt_z = next_accel_filt.z;
+				bias_in.gyro_raw_x = gyro.x;
+				bias_in.gyro_raw_y = gyro.y;
+				bias_in.gyro_raw_z = gyro.z;
+				bias_in.boot_offset_x = boot_off.x;
+				bias_in.boot_offset_y = boot_off.y;
+				bias_in.boot_offset_z = boot_off.z;
+				bias_in.mag_filt_x = mag_snap.x;
+				bias_in.mag_filt_y = mag_snap.y;
+				bias_in.mag_filt_z = mag_snap.z;
+
+				const float prev_bias_z = gyro_online_bias_tracker.biasZ();
+				gyro_online_bias_tracker.step(bias_in);
+				float applied_bias_z = gyro_online_bias_tracker.biasZ();
+				taskENTER_CRITICAL();
+				const bool still_stopped =
+					!get_soft_armed() && !motors->get_interlock() && !motors->get_armed();
+				if(!still_stopped && applied_bias_z != prev_bias_z){
+					/* Armed concurrently during step(): keep pre-arm bias rather than committing. */
+					applied_bias_z = prev_bias_z;
+				}
+				current_off.z = boot_off.z + applied_bias_z;
+				gyro_correct = gyro - current_off;
+				if(gyro_cal_succeed && gyro_cal_gen==cal_gen){
+					gyro_offset.z = current_off.z;
+				}
+				publish_gyro_bias_diag_locked(applied_bias_z, gyro_correct.z, baro_z_snap,
+				                              mag_age, baro_age, rf_fresh, preflight_stopped, mag_ready);
+				taskEXIT_CRITICAL();
+			}
+			const Vector3f next_gyro_filt=_gyro_filter.apply(gyro_correct);
+			taskENTER_CRITICAL();
+			gyro_filt=next_gyro_filt;
+			imu_gyro_raw_snap=gyro;
+			imu_accel_filt_snap=next_accel_filt;
+			imu_sample_seq++;
+			taskEXIT_CRITICAL();
+			flow_gyro_offset=_flow_gyro_filter.apply(next_gyro_filt);
+		}else{
+			record_invalid_imu_sample_for_bias();
 		}
 	}
 }
@@ -3305,15 +3490,46 @@ bool gyro_calibrate(void){
 		float diff_norm=0;
 		uint8_t i;
 
+		if (!initial_accel_gyro) {
+			osDelay(10);
+			continue;
+		}
 		gyro_sum.zero();
-		accel_start = accel_filt;
+		uint32_t last_seq=0;
+		taskENTER_CRITICAL();
+		last_seq=imu_sample_seq;
+		accel_start=imu_accel_filt_snap;
+		taskEXIT_CRITICAL();
+		bool block_ok = true;
 		for (i=0; i<100; i++) {
-			update_accel_gyro_data();
-			gyro_sum += gyro;
-			osDelay(5);
+			uint32_t wait_start=HAL_GetTick();
+			uint32_t seq_now=last_seq;
+			Vector3f gyro_sample;
+			while (seq_now == last_seq && (HAL_GetTick() - wait_start) < 20U) {
+				osDelay(2);
+				taskENTER_CRITICAL();
+				seq_now = imu_sample_seq;
+				gyro_sample = imu_gyro_raw_snap;
+				taskEXIT_CRITICAL();
+			}
+			if (seq_now == last_seq) {
+				/* Timed out without a fresh IMU sample: discard this block instead of averaging stale data. */
+				block_ok = false;
+				break;
+			}
+			last_seq = seq_now;
+			gyro_sum += gyro_sample;
+			osDelay(3);
+		}
+		if (!block_ok || i == 0) {
+			continue;
 		}
 
-		Vector3f accel_diff = accel_filt - accel_start;
+		Vector3f accel_end;
+		taskENTER_CRITICAL();
+		accel_end = imu_accel_filt_snap;
+		taskEXIT_CRITICAL();
+		Vector3f accel_diff = accel_end - accel_start;
 		if (accel_diff.length() > 0.2f) {
 			// the accelerometers changed during the gyro sum. Skip
 			// this sample. This copes with doing gyro cal on a
@@ -3346,12 +3562,19 @@ bool gyro_calibrate(void){
 		// we've kept the user waiting long enough - use the best pair we
 		// found so far
 		if (!converged) {
-			gyro_offset = best_avg;
-			// flag calibration as failed for this gyro
+			taskENTER_CRITICAL();
 			gyro_cal_succeed = false;
+			gyro_offset = best_avg;
+			gyro_boot_offset = best_avg;
+			gyro_cal_gen++;
+			taskEXIT_CRITICAL();
 		} else {
-			gyro_cal_succeed = true;
+			taskENTER_CRITICAL();
 			gyro_offset = new_gyro_offset;
+			gyro_boot_offset = new_gyro_offset;
+			gyro_cal_gen++;
+			gyro_cal_succeed = true;
+			taskEXIT_CRITICAL();
 			break;
 		}
 	}
@@ -3387,12 +3610,15 @@ void update_mag_data(void){
 	}
 
 	if(!initial_mag){
+		taskENTER_CRITICAL();
 		mag_filt=mag_correct;
+		mag_last_update_ms=HAL_GetTick();
+		initial_mag=true;
+		taskEXIT_CRITICAL();
 		_mag_filter.set_cutoff_frequency(100, mag_filt_hz);
 		usb_printf("mag-param:%f|%f|%f\n%f|%f|%f\n%f|%f|%f\n",param->mag_diagonals.value.x,param->mag_diagonals.value.y,param->mag_diagonals.value.z,
 				param->mag_offdiagonals.value.x,param->mag_offdiagonals.value.y,param->mag_offdiagonals.value.z,
 				param->mag_offsets.value.x, param->mag_offsets.value.y, param->mag_offsets.value.z);
-		initial_mag=true;
 	}else{
 		if(robot_state==STATE_TAKEOFF||robot_state==STATE_LANDED){//起飞时禁用磁罗盘
 			mag_corrected=false;
@@ -3421,7 +3647,11 @@ void update_mag_data(void){
 			mag_corrected=true;
 			clear_mag_correct_delta=0;
 		}
-		mag_filt = _mag_filter.apply(mag_correct);
+		const Vector3f next_mag_filt = _mag_filter.apply(mag_correct);
+		taskENTER_CRITICAL();
+		mag_filt = next_mag_filt;
+		mag_last_update_ms = HAL_GetTick();
+		taskEXIT_CRITICAL();
 	}
 #endif
 }
@@ -3487,8 +3717,14 @@ void ahrs_update(void){
 		ahrs->quaternion2.rotation_matrix(dcm_matrix);
 		attitude->set_rotation_body_to_ned(dcm_matrix);
 		attitude->get_rotation_target_to_ned().to_euler(&roll_log, &pitch_log, &yaw_log);
-		gyro_ef=dcm_matrix*gyro_filt;
-		accel_ef=dcm_matrix*accel_filt;
+		Vector3f gyro_snap, accel_snap;
+		taskENTER_CRITICAL();
+		gyro_snap=gyro_filt;
+		accel_snap=imu_accel_filt_snap;
+		ahrs_last_update_ms=HAL_GetTick();
+		taskEXIT_CRITICAL();
+		gyro_ef=dcm_matrix*gyro_snap;
+		accel_ef=dcm_matrix*accel_snap;
 		accel_ef_filt=_accel_ef_filter.apply(accel_ef);
 		gravity_ef.z=ekf_baro->gravity;
 		vel_ned_acc+=(accel_ef_filt+gravity_ef)*_dt*100.0;//m->cm
@@ -3569,6 +3805,12 @@ void update_baro_alt(void){
 		ekf_baro->fusion(baro_alt, baro_alt_correct);
 		baro_alt_filt = _baro_alt_filter.apply(baro_alt_correct);
 		get_baro_alt_filt=true;
+		if(!in_ekf_z_reset){
+			taskENTER_CRITICAL();
+			baro_real_alt_cm=baro_alt;
+			baro_last_update_ms=HAL_GetTick();
+			taskEXIT_CRITICAL();
+		}
 	}
 }
 
@@ -4044,16 +4286,35 @@ bool deck_read_flight_state(DeckFlightState *state)
     if (!ahrs_healthy || !initial_baro || fabsf(cos_pitch) < 0.001f) {
         return false;
     }
+    Vector3f gyro_snap;
+    taskENTER_CRITICAL();
+    gyro_snap = gyro_filt;
+    taskEXIT_CRITICAL();
     // North/west/up world axes. The Deck rotates horizontal velocity into body FLU.
     state->z = get_pos_z();
     state->vx = get_vel_x();
     state->vy = -get_vel_y();
     state->vz = get_vel_z();
     state->yaw = -yaw_rad;
-    state->yaw_rate = -(gyro_filt.y * sin_roll + gyro_filt.z * cos_roll) / cos_pitch;
+    state->yaw_rate = -(gyro_snap.y * sin_roll + gyro_snap.z * cos_roll) / cos_pitch;
     state->pitch = pitch_rad; // The original Bee packet reports nose-up pitch as positive.
     state->roll = roll_rad;
     return true;
+}
+
+bool deck_read_gyro_bias_diag(DeckGyroBiasDiag *diag)
+{
+    if (diag == NULL) {
+        return false;
+    }
+    bool valid = false;
+    taskENTER_CRITICAL();
+    if (gyro_bias_diag_valid) {
+        *diag = gyro_bias_diag_snap;
+        valid = true;
+    }
+    taskEXIT_CRITICAL();
+    return valid;
 }
 
 static uint8_t low_batt_flag=0;
@@ -4066,6 +4327,20 @@ void sdled_update(void){
 	osDelay(200);
 	if(m_Logger_Status!=Logger_Record){
 		FMU_LED3_Control(false);
+	}
+	if(!get_soft_armed() && gyro_cal_succeed){
+		const uint32_t now_ms = HAL_GetTick();
+		if((now_ms - gyro_bias_diag_last_ms) >= 5000U){
+			gyro_bias_diag_last_ms = now_ms;
+			DeckGyroBiasDiag d;
+			if(deck_read_gyro_bias_diag(&d)){
+				usb_printf("[GYRO_BIAS] cmt=%u temp=%d onz=%.4f res=%.4f bz=%.1f maxms=%u maga=%u baroa=%u rej=%u,%u,%u,%u st=%u rsn=%u flg=0x%02x\r\n",
+						(unsigned)d.commit_count, (int)d.temp_raw, d.online_z_rad_s, d.res_z_rad_s,
+						d.baro_z_cm, (unsigned)d.max_still_ms, (unsigned)d.mag_age_ms, (unsigned)d.baro_age_ms,
+						(unsigned)d.rej_stale, (unsigned)d.rej_height_vel, (unsigned)d.rej_acc_gyro, (unsigned)d.rej_mag,
+						(unsigned)d.state, (unsigned)d.reason, (unsigned)d.flags);
+			}
+		}
 	}
 	if(robot_state==STATE_STOP&&get_batt_volt()>5.3f&&get_batt_volt()<param->lowbatt_land_volt.value){
 		low_batt_flag++;
